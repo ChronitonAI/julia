@@ -2340,10 +2340,23 @@
                  (error (string "invalid " syntax-str " \"" (deparse el) "\""))))))))
 
 (define (expand-while e)
-  `(symbolicblock loop-exit
-                  (_while ,(expand-forms (cadr e))
-                          (symbolicblock loop-cont
-                                        (scope-block ,(blockify (expand-forms (caddr e))))))))
+  (let ((body `(symbolicblock loop-cont
+                              (scope-block ,(blockify (expand-forms (caddr e)))))))
+    (if (length= e 3)
+        `(symbolicblock loop-exit
+                        (_while ,(expand-forms (cadr e)) ,body))
+        ;; (while cond body state), what `@decreasing` makes: the state is computed at the start
+        ;; of each round, behind the condition, and refuels a token at its end
+        (let ((token (make-ssavalue))
+              (left  (gensy)))
+          `(symbolicblock loop-exit
+                          (block
+                           (local ,left)
+                           (= ,token (fueltoken))
+                           (_while ,(expand-forms (cadr e))
+                                   (block (= ,left ,(expand-forms (cadddr e)))
+                                          ,body)
+                                   ,token ,left)))))))
 
 (define (expand-vcat e
                      (vcat '((top vcat)))
@@ -4667,7 +4680,7 @@ f(x) = yt(x)
   (or (ssavalue? lhs)
       (valid-ir-argument? e)
       (and (symbol? lhs) (pair? e)
-           (memq (car e) '(new splatnew the_exception isdefined call invoke foreigncall foreignglobal cfunction gc_preserve_begin copyast new_opaque_closure globalref)))))
+           (memq (car e) '(new splatnew the_exception fueltoken isdefined call invoke foreigncall foreignglobal cfunction gc_preserve_begin copyast new_opaque_closure globalref)))))
 
 (define (valid-ir-return? e)
   ;; returning lambda directly is needed for @generated
@@ -4710,7 +4723,8 @@ f(x) = yt(x)
                               ;; should enter the finally block via `enter-finally-block`.
         (handler-goto-fixups '())  ;; `goto`s that might need `leave` exprs added
         (handler-token-stack '())  ;; tokens identifying handler stack while active
-        (catch-token-stack '())) ;; tokens identifying handler enter for current catch blocks
+        (catch-token-stack '()) ;; tokens identifying handler enter for current catch blocks
+        (decreasing-stack '())) ;; tokens of the `@decreasing` loops around the current code
     (define (emit c)
       (or c (raise "missing value in IR"))
       (set! code (cons c code))
@@ -4935,10 +4949,22 @@ f(x) = yt(x)
     ;; for all currently closing symbolicblocks.
     ;; `value` means we are in a context where a value is required; a meaningful
     ;; value must be returned.
+    ;; The jump back of a loop. If the loop has a token, this is a plain jump if the state is
+    ;; `nothing`; otherwise it refuels the token, and jumps on that, which uses up the fuel.
+    (define (emit-jump-back topl token-and-state)
+      (if (null? token-and-state)
+          (emit `(goto ,topl))
+          (let* ((token (car token-and-state))
+                 (known (compile-cond `(call (top not_int) (call (core ===) ,(cadr token-and-state) (null))) '()))
+                 (state (make-ssavalue)))
+            (emit `(gotoifnot ,known ,topl))
+            (emit `(= ,state ,(cadr token-and-state))) ; a variable, of which `known` tells the type
+            (emit `(refuel ,token ,state))
+            (emit `(gotoifnot ,token ,topl)))))
     ;; `tail` means we are in tail position, where a value needs to be `return`ed
     ;; from the current function.
     (define (compile e break-labels value tail)
-      (if (or (not (pair? e)) (memq (car e) '(null true false ssavalue quote inert top core copyast the_exception $
+      (if (or (not (pair? e)) (memq (car e) '(null true false ssavalue quote inert top core copyast the_exception fueltoken $
                                                    globalref thismodule cdecl stdcall fastcall thiscall llvmcall static_parameter)))
           (let ((e1 (if (and arg-map (symbol? e))
                         (get arg-map e e)
@@ -5112,10 +5138,14 @@ f(x) = yt(x)
                    val))))
             ((_while)
              (let* ((endl (make-label))
-                    (topl (make&mark-label)))
+                    (topl (make&mark-label))
+                    (outer decreasing-stack))
+               (if (pair? (cdddr e))
+                   (set! decreasing-stack (cons (cadddr e) outer)))
                (emit-cond (cadr e) break-labels endl)
                (compile (caddr e) break-labels #f #f)
-               (emit `(goto ,topl))
+               (emit-jump-back topl (cdddr e))
+               (set! decreasing-stack outer)
                (mark-label endl))
              (if value (compile '(null) break-labels value tail)))
             ((_do_while)
@@ -5124,7 +5154,7 @@ f(x) = yt(x)
                (compile (cadr e) break-labels #f #f)
                (let ((test (compile-cond (caddr e) break-labels)))
                  (emit `(gotoifnot ,test ,endl)))
-               (emit `(goto ,topl))
+               (emit-jump-back topl (cdddr e))
                (mark-label endl))
              (if value (compile '(null) break-labels value tail)))
             ((symbolicblock)
@@ -5213,7 +5243,7 @@ f(x) = yt(x)
              (if (eq? (car e) 'symboliclabel)
                  (if (has? label-nesting (cadr e))
                      (error (string "label \"" (cadr e) "\" defined multiple times"))
-                     (put! label-nesting (cadr e) (list handler-token-stack catch-token-stack))))
+                     (put! label-nesting (cadr e) (list handler-token-stack catch-token-stack decreasing-stack))))
              (let ((m (get label-map (cadr e) #f)))
                (if m
                    (emit `(label ,m))
@@ -5232,7 +5262,7 @@ f(x) = yt(x)
                (emit `(null))  ;; save space for `leave` that might be needed
                (emit `(goto ,m))
                (set! handler-goto-fixups
-                     (cons (list code handler-token-stack catch-token-stack (cadr e)) handler-goto-fixups))
+                     (cons (list code handler-token-stack catch-token-stack (cadr e) decreasing-stack) handler-goto-fixups))
                #f))
 
             ;; exception handlers are lowered using
@@ -5513,6 +5543,11 @@ f(x) = yt(x)
                     ;; Check if target is a symbolicblock (cannot use @goto to jump to @label block)
                     (if (eq? target-nesting 'symbolicblock)
                         (error (string "cannot use @goto to jump to @label block \"" lab "\"")))
+                    ;; The state of such a loop is computed at the start of each round
+                    (let ((target-loops (caddr target-nesting))
+                          (src-loops    (list-ref x 4)))
+                      (if (not (or (null? target-loops) (memq (car target-loops) src-loops)))
+                          (error (string "cannot goto label \"" lab "\" inside `@decreasing` loop"))))
                     (let ((target-handler-tokens (car target-nesting))
                           (target-catch-tokens (cadr target-nesting)))
                       (let ((plist (pop-handler-list src-handler-tokens target-handler-tokens lab)))

@@ -795,6 +795,8 @@ function _to_lowered_expr(ex::SyntaxTree)
             k == :popaliasscope ||
             k == :new_opaque_closure ||
             k == :the_exception ||
+            k == :fueltoken ||
+            k == :refuel ||
             throw(LoweringError(ex, "unknown syntax form $k"))
         ret = Expr(k)
         for e in children(ex)

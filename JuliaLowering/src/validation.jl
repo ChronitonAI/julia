@@ -202,6 +202,11 @@ vst1(vcx::Validation1Context, st::SyntaxTree)::ValidationResult = @stm st begin
     [:while cond body] ->
         vst1(with(vcx; in_loop=true), cond) &
         vst1(with(vcx; in_loop=true, in_gscope=false), body)
+    # What `@decreasing` makes: `state` refuels a loop token in each round
+    [:while cond body state] ->
+        vst1(with(vcx; in_loop=true), cond) &
+        vst1(with(vcx; in_loop=true, in_gscope=false), body) &
+        vst1(vcx, state)
     [:tuple _...] ->
         vst1_tuple(vcx, st)
     [:curly t tvs...] ->
@@ -332,6 +337,7 @@ vst1(vcx::Validation1Context, st::SyntaxTree)::ValidationResult = @stm st begin
     [:popaliasscope] -> pass()
     # The exception being handled inside a catch block
     [:the_exception] -> pass()
+    [:fueltoken] -> pass()
     # (throw_undef_if_not var_name cond)
     [:throw_undef_if_not [:identifier] cond] -> vst1(vcx, cond)
     [:opaque_closure argt lb ub bool [:function [:tuple _...] body]] ->
@@ -1271,7 +1277,9 @@ vst2(vcx::Validation2Context, st::SyntaxTree) = @stm st begin
     [:new_opaque_closure argt lb ub bool [:opaque_closure_method _...] idk...] ->
          allv(vst2, vcx, Syntax[argt, lb, ub, bool]) & allv(vst2, vcx, idk)
     [:_do_while body cond] -> vst2(vcx, body) & vst2(vcx, cond)
+    [:_do_while _ _ _ _] -> allv(vst2, vcx, children(st))
     [:_while cond body] -> vst2(vcx, cond) & vst2(vcx, body)
+    [:_while _ _ _ _] -> allv(vst2, vcx, children(st))
     [:inert _] -> pass()
     [:syntaxinert _] -> pass()
     [:copyast [:inert _]] -> pass()
@@ -1318,6 +1326,7 @@ vst2(vcx::Validation2Context, st::SyntaxTree) = @stm st begin
     [:aliasscope] -> pass()
     [:popaliasscope] -> pass()
     [:the_exception] -> pass()
+    [:fueltoken] -> pass()
     [:throw_undef_if_not [:symbol] cond] -> vst2(vcx, cond)
 
     # Note to variable analysis that x is always defined before use
