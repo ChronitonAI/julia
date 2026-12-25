@@ -336,6 +336,8 @@ mutable struct InferenceState{I<:AbstractInterpreter}
     unreachable::BitSet # statements that were found to be statically unreachable
     bestguess #::Type
     exc_bestguess
+    exc_besides_descent # `exc_bestguess` without what the loop tokens of this frame throw (and of those in its cycle)
+    cycle_call # `(pc, exc_bestguess, exc_besides_descent)` of the last call into a frame of the cycle, or `nothing`
     ipo_effects::Effects
     time_start::UInt64
     time_caches::Float64
@@ -414,7 +416,7 @@ mutable struct InferenceState{I<:AbstractInterpreter}
 
         valid_worlds = WorldRange(1, get_world_counter())
         bestguess = Bottom
-        exc_bestguess = Bottom
+        exc_bestguess = exc_besides_descent = Bottom
         ipo_effects = EFFECTS_TOTAL
 
         insert_coverage = should_insert_coverage(mod, src.debuginfo)
@@ -438,7 +440,7 @@ mutable struct InferenceState{I<:AbstractInterpreter}
             currbb, currpc, ip, handler_info, ssavalue_uses, slot_defs, bb_states, bb_saw_latestworld, ssavaluetypes, ssaflags, edges, stmt_info,
             tasks, pclimitations, limitations, cycle_backedges, limited_results, callstack,
             parentid, frameid, cycleid,
-            result, unreachable, bestguess, exc_bestguess, ipo_effects,
+            result, unreachable, bestguess, exc_bestguess, exc_besides_descent, #=cycle_call=#nothing, ipo_effects,
             _time_ns(), 0.0, 0, 0,
             restrict_abstract_call_sites, cache_mode, insert_coverage,
             interp)
