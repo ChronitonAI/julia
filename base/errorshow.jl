@@ -52,6 +52,17 @@ function showerror(io::IO, ex::Core.TypeNameError)
     end
 end
 
+function showerror(io::IO, ex::Core.FuelError)
+    if ex.state === nothing
+        print(io, "FuelError: a loop goes on without fuel for its token")
+    else
+        print(io, "FuelError: a loop has to make its state smaller in each round, but ")
+        show(io, ex.state)
+        print(io, " is not smaller than ")
+        show(io, ex.previous)
+    end
+end
+
 function showerror(io::IO, ex::BoundsError)
     print(io, "BoundsError")
     if isdefined(ex, :a)

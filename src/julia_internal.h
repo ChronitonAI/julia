@@ -1007,6 +1007,10 @@ int jl_egal_any_depth(const jl_value_t *a, const jl_value_t *b) JL_NOTSAFEPOINT;
 int jl_egal_any_depth_data(const jl_value_t *a, const void *pb, jl_datatype_t *dtb) JL_NOTSAFEPOINT;
 // wellfounded.c: an order on values that has no infinite descending chain
 JL_DLLEXPORT int jl_state_smaller(jl_value_t *a, jl_value_t *b) JL_CANSAFEPOINT;
+// builtins.c: what a loop token does (see there). `previous` can be NULL for `nothing`.
+JL_DLLEXPORT void jl_check_descent(jl_value_t *state JL_MAYBE_UNROOTED, jl_value_t *previous JL_MAYBE_UNROOTED) JL_CANSAFEPOINT;
+JL_DLLEXPORT void JL_NORETURN jl_throw_fuelerror(jl_value_t *state JL_MAYBE_UNROOTED, jl_value_t *previous JL_MAYBE_UNROOTED) JL_CANSAFEPOINT;
+JL_DLLEXPORT int jl_is_fueltoken(jl_array_t *stmts, jl_value_t *v) JL_NOTSAFEPOINT;
 // specificity comparison assuming !(a <: b) and !(b <: a)
 JL_DLLEXPORT int jl_type_morespecific_no_subtype(jl_value_t *a, jl_value_t *b) JL_CANSAFEPOINT;
 JL_DLLEXPORT jl_value_t *jl_instantiate_type_with(jl_value_t *t, jl_value_t **env, size_t n) JL_CANSAFEPOINT;
@@ -2610,6 +2614,8 @@ JL_DLLEXPORT int jl_isabspath(const char *in) JL_NOTSAFEPOINT;
     XX(compile_sym) \
     XX(const_sym) \
     XX(copyast_sym) \
+    XX(fueltoken_sym) \
+    XX(refuel_sym) \
     XX(core_sym) \
     XX(coverageeffect_sym) \
     XX(do_sym) \

@@ -290,6 +290,7 @@ include("ssair/legacy.jl")
 include("ssair/EscapeAnalysis.jl")
 include("ssair/passes.jl")
 include("ssair/irinterp.jl")
+include("ssair/looptokens.jl")
 
 function ir_to_codeinf!(opt::OptimizationState{I}, frame::InferenceState{I}, edges::SimpleVector) where {I<:AbstractInterpreter}
     ir_to_codeinf!(opt, edges, compute_inlining_cost(frame.interp::I, frame.result, opt.optresult))
@@ -1638,6 +1639,7 @@ function convert_to_ircode!(ci::CodeInfo, sv::OptimizationState)
     di = DebugInfoStream(sv.linfo, ci.debuginfo, length(code))
     codelocs = di.codelocs
     ssaflags = ci.ssaflags
+    insertions = convert_loop_tokens!(ci, sv)
     for i = 1:length(code)
         expr = code[i]
         if !(i in sv.unreachable)
@@ -1703,8 +1705,35 @@ function convert_to_ircode!(ci::CodeInfo, sv::OptimizationState)
     oldidx = 1
     nstmts = length(code)
     ssachangemap = labelchangemap = blockchangemap = nothing
+    # Whether statements are inserted before others, which have to be what a jump to these leads to
+    insert_before = sv.insert_coverage || insertions !== nothing
     prevloc = 0
     while idx <= length(code)
+        if insertions !== nothing && haskey(insertions, oldidx)
+            before = insertions[oldidx]
+            for i = 1:2:length(before)
+                insert!(code, idx, before[i])
+                splice!(codelocs, 3idx-2:3idx-3, (codelocs[3idx-2], codelocs[3idx-1], codelocs[3idx-0]))
+                insert!(ssavaluetypes, idx, before[i + 1])
+                insert!(stmtinfo, idx, NoCallInfo())
+                insert!(ssaflags, idx, flags_for_effects(EFFECTS_THROWS))
+                if ssachangemap === nothing
+                    ssachangemap = fill(0, nstmts)
+                end
+                if labelchangemap === nothing
+                    labelchangemap = fill(0, nstmts)
+                end
+                ssachangemap[oldidx] += 1
+                if oldidx < length(labelchangemap)
+                    labelchangemap[oldidx + 1] += 1
+                end
+                if blockchangemap === nothing
+                    blockchangemap = fill(0, length(sv.cfg.blocks))
+                end
+                blockchangemap[block_for_inst(sv.cfg, oldidx)] += 1
+                idx += 1
+            end
+        end
         if sv.insert_coverage && changed_lineinfo(ci.debuginfo, oldidx, prevloc)
             # insert a side-effect instruction before the current instruction in the same basic block
             insert!(code, idx, Expr(:code_coverage_effect))
@@ -1771,11 +1800,11 @@ function convert_to_ircode!(ci::CodeInfo, sv::OptimizationState)
                         ssachangemap = fill(0, nstmts)
                     end
                     if labelchangemap === nothing
-                        labelchangemap = sv.insert_coverage ? fill(0, nstmts) : ssachangemap
+                        labelchangemap = insert_before ? fill(0, nstmts) : ssachangemap
                     end
                     if oldidx < length(ssachangemap)
                         ssachangemap[oldidx + 1] += 1
-                        sv.insert_coverage && (labelchangemap[oldidx + 1] += 1)
+                        insert_before && (labelchangemap[oldidx + 1] += 1)
                     end
                     if blockchangemap === nothing
                         blockchangemap = fill(0, length(sv.cfg.blocks))

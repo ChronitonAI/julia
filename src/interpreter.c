@@ -449,6 +449,27 @@ static NOINLINE jl_value_t *eval_value_full(jl_value_t *e, interpreter_state *s)
     else if (head == jl_exc_sym) {
         return jl_current_exception(jl_current_task);
     }
+    else if (head == jl_fueltoken_sym) {
+        // the two cells of a token (see builtins.c). Only the code below ever sees this.
+        return (jl_value_t*)jl_svec2(jl_nothing, jl_false);
+    }
+    else if (head == jl_refuel_sym) {
+        jl_svec_t *token = NULL;
+        jl_value_t *state = NULL;
+        JL_GC_PUSH2(&token, &state);
+        state = eval_value(args[1], s);
+        token = (jl_svec_t*)eval_value(args[0], s);
+        if (token == NULL) {
+            // control has not passed the statement that makes it
+            token = jl_svec2(jl_nothing, jl_false);
+            s->locals[s->nslots + ((jl_ssavalue_t*)args[0])->id - 1] = (jl_value_t*)token;
+        }
+        jl_check_descent(state, jl_svecref(token, 0));
+        jl_svecset(token, 0, state);
+        jl_svecset(token, 1, jl_true);
+        JL_GC_POP();
+        return jl_nothing;
+    }
     else if (head == jl_boundscheck_sym) {
         return jl_true;
     }
@@ -736,7 +757,16 @@ static jl_value_t *eval_body(jl_array_t *stmts, interpreter_state *s, size_t ip,
                 next_ip = jl_gotoifnot_label(stmt) - 1;
             }
             else if (cond != jl_true) {
-                jl_type_error("if", (jl_value_t*)jl_bool_type, cond);
+                if (!jl_is_fueltoken(stmts, jl_gotoifnot_cond(stmt)))
+                    jl_type_error("if", (jl_value_t*)jl_bool_type, cond);
+                if (cond == NULL)
+                    jl_throw_fuelerror(jl_nothing, NULL);
+                JL_GC_PUSH1(&cond);
+                if (jl_svecref(cond, 1) != jl_true)
+                    jl_throw_fuelerror(jl_nothing, jl_svecref(cond, 0));
+                jl_svecset(cond, 1, jl_false);
+                JL_GC_POP();
+                next_ip = jl_gotoifnot_label(stmt) - 1;
             }
         }
         else if (jl_is_returnnode(stmt)) {

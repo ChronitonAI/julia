@@ -2718,6 +2718,65 @@ JL_CALLABLE(jl_f_memoryrefsetonce)
     return jl_memoryrefsetonce(m, args[1], kind == (jl_value_t*)jl_atomic_sym);
 }
 
+// tokens for loops -----------------------------------------------------------
+//
+// `%t = Expr(:fueltoken)` makes a token for a loop: two cells of the frame, which hold the last
+// state, at first `nothing`, and one unit of fuel, at first none. (The cells are there from the
+// start of the call, so code that has not come to this statement has a token as well.) The code
+// can name `%t` in two places only, `Expr(:refuel, %t, state)` and `goto h if not %t` (see
+// `check_fueltokens`):
+//  - `refuel` throws unless `state` is smaller than the last one (the first is free), replaces
+//    that one and fills up the fuel,
+//  - the jump always jumps, which uses up the fuel. It throws if there is none.
+// So a jump back on a token that was made before `h`, by the order of the statements, happens
+// finitely often: of all statements that run infinitely often take the first one. It is reached
+// by jumps back only, whose tokens stand before it and are made finitely often; one of them is
+// refueled infinitely often, but `jl_state_smaller` has no infinite descending chain. That
+// is what lets inference conclude `:terminates`. It does not matter what else the code does,
+// or whether it catches what these throw: a `refuel` that throws changes nothing.
+//
+// After inference the two cells are ordinary variables, and what remains of a token is
+// `state = Core.check_descent(state, previous)`.
+
+// Compiled code calls these two with values that nobody else keeps alive.
+
+// `state` is `nothing` for a jump back without fuel, `previous` can be NULL for `nothing`
+JL_DLLEXPORT void jl_throw_fuelerror(jl_value_t *state JL_MAYBE_UNROOTED, jl_value_t *previous JL_MAYBE_UNROOTED)
+{
+    JL_GC_PUSH2(&state, &previous);
+    if (previous == NULL)
+        previous = jl_nothing;
+    jl_throw(jl_new_struct(jl_fuelerror_type, state, previous));
+}
+
+JL_DLLEXPORT void jl_check_descent(jl_value_t *state JL_MAYBE_UNROOTED, jl_value_t *previous JL_MAYBE_UNROOTED)
+{
+    JL_GC_PUSH2(&state, &previous);
+    if (state == jl_nothing ||
+        (previous != NULL && previous != jl_nothing && !jl_state_smaller(state, previous)))
+        jl_throw_fuelerror(state, previous);
+    JL_GC_POP();
+}
+
+JL_CALLABLE(jl_f_check_descent)
+{
+    JL_NARGS(check_descent, 2, 2);
+    jl_check_descent(args[0], args[1]);
+    return args[0];
+}
+
+// Whether `v` names the statement of `stmts` that makes a token
+JL_DLLEXPORT int jl_is_fueltoken(jl_array_t *stmts, jl_value_t *v)
+{
+    if (!jl_is_ssavalue(v))
+        return 0;
+    size_t id = ((jl_ssavalue_t*)v)->id;
+    if (id < 1 || id > jl_array_nrows(stmts))
+        return 0;
+    jl_value_t *def = jl_array_ptr_ref(stmts, id - 1);
+    return jl_is_expr(def) && ((jl_expr_t*)def)->head == jl_fueltoken_sym;
+}
+
 // type definition ------------------------------------------------------------
 
 JL_CALLABLE(jl_f__structtype)

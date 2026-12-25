@@ -29,6 +29,7 @@ extern "C" {
     XX(applicable,"applicable") \
     XX(apply_type,"apply_type") \
     XX(cancellation_point,"cancellation_point!") \
+    XX(check_descent,"check_descent") \
     XX(compilerbarrier,"compilerbarrier") \
     XX(const_memoryrefget,"const_memoryrefget") \
     XX(current_scope,"current_scope") \

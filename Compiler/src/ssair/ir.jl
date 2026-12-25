@@ -675,7 +675,7 @@ function is_relevant_expr(e::Expr)
            head === :leave || head === :foreignglobal || head === :splatnew ||
            head === :pop_exception || head === :isdefined || head === :invoke_modify ||
            head === :throw_undef_if_not || head === :cfunction || head === :copyast ||
-           head === :(=) || head === :(&) || head === :new_opaque_closure
+           head === :(=) || head === :(&) || head === :new_opaque_closure || head === :refuel
 end
 
 @noinline function _useref_setindex!(@nospecialize(stmt), op::Int, @nospecialize(v))

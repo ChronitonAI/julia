@@ -665,6 +665,8 @@ function construct_ssa!(ci::CodeInfo, ir::IRCode, sv::OptimizationState,
     initial_incoming_vals = Pair{Any, Any}[
         if 0 in defuses[x].defs
             Pair{Any, Any}(Argument(x), true)
+        elseif !(sv.bb_states[1]::BBEntryState).vartable[x].undef
+            Pair{Any, Any}(nothing, true) # a loop token, see `add_slot!` in looptokens.jl
         else
             Pair{Any, Any}(UNDEF_TOKEN, false)
         end for x in 1:length(ci.slotflags)

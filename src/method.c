@@ -355,9 +355,83 @@ static jl_value_t *resolve_definition_effects(jl_value_t *expr, jl_module_t *mod
     return expr;
 }
 
+// Refuse code that uses a loop token (see `jl_check_descent`) as a value: only `refuel` and a
+// jump can name one, so that whatever runs the code need not have such a value.
+static void check_no_fueltoken(jl_array_t *stmts, jl_value_t *v) JL_CANSAFEPOINT
+{
+    if (jl_is_fueltoken(stmts, v)) {
+        jl_error("syntax: a loop token cannot be used as a value");
+    }
+    else if (jl_is_expr(v)) {
+        jl_expr_t *e = (jl_expr_t*)v;
+        if (e->head == jl_fueltoken_sym || e->head == jl_refuel_sym)
+            jl_errorf("syntax: \"%s\" has to be a statement", jl_symbol_name(e->head));
+        for (size_t i = 0; i < jl_expr_nargs(e); i++)
+            check_no_fueltoken(stmts, jl_exprarg(e, i));
+    }
+    else if (jl_is_returnnode(v) || jl_is_upsilonnode(v) || jl_is_enternode(v) || jl_is_pinode(v)) {
+        jl_value_t *val = jl_is_enternode(v) ? jl_enternode_scope(v) : jl_fieldref_noalloc(v, 0);
+        if (val)
+            check_no_fueltoken(stmts, val);
+    }
+    else if (jl_is_phinode(v) || jl_is_phicnode(v)) {
+        jl_array_t *values = (jl_array_t*)jl_fieldref_noalloc(v, jl_is_phinode(v) ? 1 : 0);
+        for (size_t i = 0; i < jl_array_nrows(values); i++) {
+            jl_value_t *val = jl_array_ptr_ref(values, i);
+            if (val)
+                check_no_fueltoken(stmts, val);
+        }
+    }
+}
+
+static int has_fueltoken_expr(jl_value_t *v) JL_NOTSAFEPOINT
+{
+    if (!jl_is_expr(v))
+        return 0;
+    jl_expr_t *e = (jl_expr_t*)v;
+    if (e->head == jl_fueltoken_sym || e->head == jl_refuel_sym)
+        return 1;
+    for (size_t i = 0; i < jl_expr_nargs(e); i++) {
+        if (has_fueltoken_expr(jl_exprarg(e, i)))
+            return 1;
+    }
+    return 0;
+}
+
+static void check_fueltokens(jl_array_t *stmts) JL_CANSAFEPOINT
+{
+    size_t i, l = jl_array_nrows(stmts);
+    for (i = 0; i < l; i++) {
+        if (has_fueltoken_expr(jl_array_ptr_ref(stmts, i)))
+            break;
+    }
+    if (i == l)
+        return; // the usual case
+    for (i = 0; i < l; i++) {
+        jl_value_t *stmt = jl_array_ptr_ref(stmts, i);
+        if (jl_is_expr(stmt) && ((jl_expr_t*)stmt)->head == jl_fueltoken_sym) {
+            if (jl_expr_nargs(stmt) != 0)
+                jl_error("syntax: malformed \"fueltoken\" expression");
+        }
+        else if (jl_is_expr(stmt) && ((jl_expr_t*)stmt)->head == jl_refuel_sym) {
+            if (jl_expr_nargs(stmt) != 2 || !jl_is_fueltoken(stmts, jl_exprarg(stmt, 0)))
+                jl_error("syntax: malformed \"refuel\" expression");
+            // Reading a variable can throw, so that has to be another statement
+            jl_value_t *state = jl_exprarg(stmt, 1);
+            if (jl_is_expr(state) || jl_is_globalref(state) || jl_is_slotnumber(state) || jl_is_symbol(state))
+                jl_error("syntax: the state of a \"refuel\" expression has to be an SSA value or a constant");
+            check_no_fueltoken(stmts, state);
+        }
+        else if (!jl_is_gotoifnot(stmt)) {
+            check_no_fueltoken(stmts, stmt);
+        }
+    }
+}
+
 static void resolve_definition_effects_in_ir(jl_array_t *stmts, jl_module_t *m, jl_svec_t *sparam_vals,
                                              jl_value_t *foreign_id_owner) JL_CANSAFEPOINT
 {
+    check_fueltokens(stmts);
     size_t foreign_id_k = 0;
     size_t i, l = jl_array_nrows(stmts);
     for (i = 0; i < l; i++) {
@@ -1010,6 +1084,7 @@ JL_DLLEXPORT void jl_method_set_source(jl_method_t *m, jl_code_info_t *src) JL_C
     JL_GC_PUSH4(&copy, &stmt_copy, &sparam_vars, &src);
     assert(jl_typetagis(src->code, jl_array_any_type));
     jl_array_t *stmts = (jl_array_t*)src->code;
+    check_fueltokens(stmts);
     size_t i, n = jl_array_nrows(stmts);
     size_t foreign_id_k = 0;
     copy = jl_alloc_vec_any(n);

@@ -1579,6 +1579,22 @@ static const auto box_ssavalue_func = new JuliaFunction<TypeFnContextAndSizeT>{
     },
     get_attrs_basic,
 };
+static const auto jlfuelerror_func = new JuliaFunction<>{
+    XSTR(jl_throw_fuelerror),
+    [](LLVMContext &C) {
+        Type *T = PointerType::get(C, AddressSpace::CalleeRooted);
+        return FunctionType::get(getVoidTy(C), {T, T}, false);
+    },
+    get_attrs_noreturn,
+};
+static const auto jlcheckdescent_func = new JuliaFunction<>{
+    XSTR(jl_check_descent),
+    [](LLVMContext &C) {
+        Type *T = PointerType::get(C, AddressSpace::CalleeRooted);
+        return FunctionType::get(getVoidTy(C), {T, T}, false);
+    },
+    nullptr,
+};
 static const auto jldnd_func = new JuliaFunction<>{
     XSTR(jl_f_donotdelete),
     [](LLVMContext &C) {
@@ -2260,6 +2276,9 @@ public:
     // local var info. globals are not in here.
     SmallVector<jl_varinfo_t, 0> slots;
     std::map<int, jl_varinfo_t> phic_slots;
+    // The two cells of the loop tokens in code that has not been inferred (see `jl_check_descent`),
+    // by the statement that makes the token
+    std::map<size_t, std::pair<AllocaInst*, AllocaInst*>> fueltokens;
     std::map<int, SmallVector<int, 0>> phic_slots_for_catch; // catch_dest (1-based) -> PhiC statement indices
     std::map<int, std::pair<Value*, Value*> > scope_restore;
     std::map<jl_value_t*, AllocaInst*> eh_buffers;
@@ -4902,6 +4921,134 @@ static jl_llvm_functions_t
 
 static void emit_hasnofield_error_ifnot(jl_codectx_t &ctx, Value *ok, jl_datatype_t *type, jl_cgval_t name) JL_CANSAFEPOINT;
 
+// The cells of the token that the statement `id` makes: the last state, `nothing` or NULL before
+// the first one, and whether there is fuel. They are volatile since a loop can catch exceptions.
+static std::pair<AllocaInst*, AllocaInst*> get_fueltoken(jl_codectx_t &ctx, size_t id)
+{
+    auto it = ctx.fueltokens.find(id);
+    if (it == ctx.fueltokens.end()) {
+        AllocaInst *state = emit_static_roots(ctx, 1);
+        AllocaInst *fuel = emit_static_alloca(ctx, getInt8Ty(ctx.builder.getContext()), Align(1), /*mark_lifetime*/false);
+        setName(ctx.emission_context, state, "fuel_state");
+        setName(ctx.emission_context, fuel, "fuel");
+        (new StoreInst(ConstantInt::get(getInt8Ty(ctx.builder.getContext()), 0), fuel, true, Align(1)))->insertAfter(ctx.topalloca);
+        it = ctx.fueltokens.emplace(id, std::make_pair(state, fuel)).first;
+    }
+    return it->second;
+}
+
+static void emit_fueltoken_store(jl_codectx_t &ctx, size_t id, Value *state, bool has_fuel)
+{
+    auto cells = get_fueltoken(ctx, id);
+    if (state)
+        ctx.builder.CreateAlignedStore(state, cells.first, Align(sizeof(void*)), /*isVolatile*/true);
+    ctx.builder.CreateAlignedStore(ConstantInt::get(getInt8Ty(ctx.builder.getContext()), has_fuel), cells.second, Align(1), /*isVolatile*/true);
+}
+
+static Value *emit_fueltoken_state(jl_codectx_t &ctx, size_t id)
+{
+    return ctx.builder.CreateAlignedLoad(ctx.types().T_prjlvalue, get_fueltoken(ctx, id).first, Align(sizeof(void*)), /*isVolatile*/true);
+}
+
+// `Expr(:refuel, token, state)`
+static void emit_refuel(jl_codectx_t &ctx, jl_value_t *token, const jl_cgval_t &state) JL_CANSAFEPOINT
+{
+    size_t id = ((jl_ssavalue_t*)token)->id;
+    Value *newstate = boxed(ctx, state);
+    ctx.builder.CreateCall(prepare_call(jlcheckdescent_func),
+        {mark_callee_rooted(ctx, newstate), mark_callee_rooted(ctx, emit_fueltoken_state(ctx, id))});
+    emit_fueltoken_store(ctx, id, newstate, true);
+}
+
+// The jump back on a token, which always jumps or throws
+static void emit_usefuel(jl_codectx_t &ctx, jl_value_t *token) JL_CANSAFEPOINT
+{
+    size_t id = ((jl_ssavalue_t*)token)->id;
+    Value *fuel = ctx.builder.CreateAlignedLoad(getInt8Ty(ctx.builder.getContext()), get_fueltoken(ctx, id).second, Align(1), /*isVolatile*/true);
+    BasicBlock *failBB = BasicBlock::Create(ctx.builder.getContext(), "nofuel", ctx.f);
+    BasicBlock *passBB = BasicBlock::Create(ctx.builder.getContext(), "usefuel", ctx.f);
+    ctx.builder.CreateCondBr(ctx.builder.CreateIsNotNull(fuel), passBB, failBB);
+    ctx.builder.SetInsertPoint(failBB);
+    ctx.builder.CreateCall(prepare_call(jlfuelerror_func),
+        {mark_callee_rooted(ctx, track_pjlvalue(ctx, literal_pointer_val(ctx, jl_nothing))),
+         mark_callee_rooted(ctx, emit_fueltoken_state(ctx, id))});
+    ctx.builder.CreateUnreachable();
+    ctx.builder.SetInsertPoint(passBB);
+    emit_fueltoken_store(ctx, id, nullptr, false);
+}
+
+// Count the primitive values in the isbits type `t`, or return a large number if it holds unions
+static size_t count_bits_fields(jl_value_t *t) JL_CANSAFEPOINT
+{
+    if (!jl_is_datatype(t))
+        return 1000;
+    jl_datatype_t *dt = (jl_datatype_t*)t;
+    if (jl_is_primitivetype(dt))
+        return 1;
+    size_t n = 0;
+    for (size_t i = 0, nf = jl_datatype_nfields(dt); i < nf && n < 1000; i++)
+        n += count_bits_fields(jl_field_type(dt, i));
+    return n;
+}
+
+// Whether `a` is smaller than `b`, and whether they are egal, for two values of one isbits type,
+// in the order of `bits_cmp` in wellfounded.c
+static std::pair<Value*, Value*> emit_bits_smaller(jl_codectx_t &ctx, const jl_cgval_t &a, const jl_cgval_t &b) JL_CANSAFEPOINT
+{
+    jl_datatype_t *dt = (jl_datatype_t*)a.typ;
+    if (jl_is_primitivetype(dt)) {
+        // the size of the type includes padding, for example for a type of 24 bits
+        Type *T = INTT(bitstype_to_llvm((jl_value_t*)dt, ctx.builder.getContext()), ctx.emission_context.DL);
+        Value *va = emit_unbox(ctx, T, a), *vb = emit_unbox(ctx, T, b);
+        return {ctx.builder.CreateICmpULT(va, vb), ctx.builder.CreateICmpEQ(va, vb)};
+    }
+    Value *smaller = ConstantInt::getFalse(ctx.builder.getContext());
+    Value *egal = ConstantInt::getTrue(ctx.builder.getContext());
+    for (size_t i = 0, nf = jl_datatype_nfields(dt); i < nf; i++) {
+        auto fld = emit_bits_smaller(ctx, emit_getfield_knownidx(ctx, a, i, dt, jl_memory_order_notatomic),
+                                     emit_getfield_knownidx(ctx, b, i, dt, jl_memory_order_notatomic));
+        smaller = ctx.builder.CreateOr(smaller, ctx.builder.CreateAnd(egal, fld.first));
+        egal = ctx.builder.CreateAnd(egal, fld.second);
+    }
+    return {smaller, egal};
+}
+
+// `Core.check_descent(state, previous)` for a state that is a few machine numbers
+static bool emit_check_descent(jl_codectx_t &ctx, const jl_cgval_t &state, const jl_cgval_t &previous) JL_CANSAFEPOINT
+{
+    jl_value_t *nothing = (jl_value_t*)jl_nothing_type;
+    if (state.constant || !jl_is_concrete_type(state.typ) || !jl_isbits(state.typ) || state.typ == nothing)
+        return false;
+    if (previous.typ == nothing)
+        return true;
+    if (count_bits_fields(state.typ) > 8)
+        return false;
+    jl_value_t *pt = previous.constant ? jl_typeof(previous.constant) : previous.typ;
+    bool first = false;
+    if (jl_is_uniontype(pt)) {
+        jl_uniontype_t *u = (jl_uniontype_t*)pt;
+        first = (u->a == nothing && u->b == state.typ) || (u->b == nothing && u->a == state.typ);
+    }
+    if (!first && pt != state.typ)
+        return false;
+    BasicBlock *failBB = BasicBlock::Create(ctx.builder.getContext(), "nodescent", ctx.f);
+    BasicBlock *passBB = BasicBlock::Create(ctx.builder.getContext(), "descent");
+    if (first) {
+        BasicBlock *compareBB = BasicBlock::Create(ctx.builder.getContext(), "compare_state", ctx.f);
+        ctx.builder.CreateCondBr(emit_exactly_isa(ctx, previous, jl_nothing_type), passBB, compareBB);
+        ctx.builder.SetInsertPoint(compareBB);
+    }
+    Value *smaller = emit_bits_smaller(ctx, state, update_julia_type(ctx, previous, state.typ)).first;
+    ctx.builder.CreateCondBr(smaller, passBB, failBB);
+    ctx.builder.SetInsertPoint(failBB);
+    ctx.builder.CreateCall(prepare_call(jlfuelerror_func),
+        {mark_callee_rooted(ctx, boxed(ctx, state)), mark_callee_rooted(ctx, boxed(ctx, previous))});
+    ctx.builder.CreateUnreachable();
+    passBB->insertInto(ctx.f);
+    ctx.builder.SetInsertPoint(passBB);
+    return true;
+}
+
 static bool emit_builtin_call(jl_codectx_t &ctx, jl_cgval_t *ret, jl_value_t *f,
                               ArrayRef<jl_cgval_t> argv, size_t nargs, jl_value_t *rt,
                               jl_expr_t *ex, bool is_promotable) JL_CANSAFEPOINT
@@ -6081,6 +6228,11 @@ isdefined_unknown_idx:
             }
         }
         ctx.builder.CreateCall(Fty, dnd, call_args);
+        return true;
+    }
+
+    else if (f == BUILTIN(check_descent) && nargs == 2 && emit_check_descent(ctx, argv[1], argv[2])) {
+        *ret = argv[1];
         return true;
     }
 
@@ -7878,6 +8030,16 @@ static jl_cgval_t emit_expr(jl_codectx_t &ctx, jl_value_t *expr, ssize_t ssaidx_
         return mark_julia_type(ctx,
                 ctx.builder.CreateCall(prepare_call(jl_current_exception_func), {get_current_task(ctx)}),
                 true, jl_any_type);
+    }
+    else if (head == jl_fueltoken_sym) {
+        assert(ssaidx_0based >= 0);
+        emit_fueltoken_store(ctx, ssaidx_0based + 1, track_pjlvalue(ctx, literal_pointer_val(ctx, jl_nothing)), false);
+        return ghostValue(ctx, jl_nothing_type); // nobody uses this
+    }
+    else if (head == jl_refuel_sym) {
+        assert(nargs == 2);
+        emit_refuel(ctx, args[0], emit_expr(ctx, args[1]));
+        return ghostValue(ctx, jl_nothing_type);
     }
     else if (head == jl_copyast_sym) {
         assert(nargs == 1);
@@ -10840,7 +11002,14 @@ static jl_llvm_functions_t
         if (jl_is_gotoifnot(stmt)) {
             jl_value_t *cond = jl_gotoifnot_cond(stmt);
             int lname = jl_gotoifnot_label(stmt);
-            Value *isfalse = emit_condition(ctx, cond, "if");
+            Value *isfalse;
+            if (jl_is_fueltoken(stmts, cond)) {
+                emit_usefuel(ctx, cond);
+                isfalse = ConstantInt::getTrue(ctx.builder.getContext()); // always jumps
+            }
+            else {
+                isfalse = emit_condition(ctx, cond, "if");
+            }
             mallocVisitStmt(nullptr, have_dbg_update);
             come_from_bb[cursor+1] = ctx.builder.GetInsertBlock();
             BasicBlock *ifnot = BB[lname];
@@ -11533,6 +11702,8 @@ static void init_jit_functions(void)
     add_named_global(jlatomicerror_func, &jl_atomic_error);
     add_named_global(jlthrow_func, &jl_throw);
     add_named_global(jlundefvarerror_func, &jl_undefined_var_error);
+    add_named_global(jlfuelerror_func, &jl_throw_fuelerror);
+    add_named_global(jlcheckdescent_func, &jl_check_descent);
     add_named_global(jlhasnofield_func, &jl_has_no_field_error);
     add_named_global(jlboundserrorv_func, &jl_bounds_error_ints);
     add_named_global(jlboundserror_func, &jl_bounds_error_int);
