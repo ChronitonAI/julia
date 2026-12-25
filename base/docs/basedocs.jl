@@ -2168,6 +2168,14 @@ A type assertion failure, or calling an intrinsic function with an incorrect arg
 TypeError
 
 """
+    FuelError(state, previous)
+
+A loop goes on, but its `state` is not smaller than the one of the round before. The state is that of
+[`Base.@decreasing`](@ref), or what [`Base.measure`](@ref) says about the iterator of a `for` loop.
+"""
+Core.FuelError
+
+"""
     InterruptException()
 
 The exception historically thrown when the process was stopped by a terminal
@@ -4213,6 +4221,15 @@ end
 ```
 """
 Base.blackbox
+
+"""
+    Core.check_descent(state, previous)
+
+Return `state` if it is smaller than `previous`, or if `previous` is `nothing`; otherwise throw a
+`Core.FuelError`. This is how a loop with a token makes progress, see [`Base.@decreasing`](@ref) for
+the order and [`Base.measure`](@ref) for `for` loops. A `state` of `nothing` is refused.
+"""
+Core.check_descent
 
 """
     Base.compilerbarrier(setting::Symbol, val)

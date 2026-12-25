@@ -2098,6 +2098,8 @@ function expand_for(ctx, ex)
         next = newsym(ctx, iterspec, "")
         state = ssavar(ctx, iterspec, "state")
         collection = ssavar(ctx, iter_ex, "collection")
+        token = ssavar(ctx, iterspec, "token")
+        left = newsym(ctx, iterspec, "left")
 
         # Assign iteration vars and next state
         body = @ast ctx iterspec [:block
@@ -2140,15 +2142,24 @@ function expand_for(ctx, ex)
                     "not_int"::top
                     [:call "==="::core next (::nothing)]
                 ]
-                [:_do_while(ex)
-                    [:block
-                        body
-                        # Advance iterator
-                        [:(=)(iterspec) next [:call "iterate"::top collection state]]
-                    ]
-                    [:call(iterspec)
-                        "not_int"::top
-                        [:call "==="::core next (::nothing)]
+                [:block
+                    [:local left]
+                    # The token has to be made in front of this loop, but inside of the outer ones
+                    [:(=)(iterspec) token [:fueltoken(iterspec)]]
+                    [:_do_while(ex)
+                        [:block
+                            body
+                            # What is left, which refuels the token if there is a next element
+                            [:(=)(iterspec) left [:call "measure"::top collection state]]
+                            # Advance iterator
+                            [:(=)(iterspec) next [:call "iterate"::top collection state]]
+                        ]
+                        [:call(iterspec)
+                            "not_int"::top
+                            [:call "==="::core next (::nothing)]
+                        ]
+                        token
+                        left
                     ]
                 ]
             ]

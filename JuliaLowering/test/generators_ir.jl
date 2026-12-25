@@ -318,38 +318,52 @@ T[(x,y) for x in xs, y in ys]
 11  slot₂/
 12  (call core.=== %₁₁ core.nothing)
 13  (call top.not_int %₁₂)
-14  (gotoifnot %₁₃ label₄₈)
-15  slot₂/
-16  (= slot₃/y (call core.getfield %₁₅ 1))
-17  (call core.getfield %₁₅ 2)
-18  (= slot₄/ (call top.iterate %₁))
-19  slot₄/
-20  (call core.=== %₁₉ core.nothing)
-21  (call top.not_int %₂₀)
-22  (gotoifnot %₂₁ label₄₂)
-23  slot₃/y
-24  (= slot₅/y %₂₃)
-25  slot₄/
-26  (= slot₆/x (call core.getfield %₂₅ 1))
-27  (call core.getfield %₂₅ 2)
-28  (call core.tuple slot₆/x slot₅/y)
-29  (gotoifnot %₅ label₃₂)
-30  (call top.push! %₇ %₂₈)
-31  (goto label₃₄)
-32  slot₁/
-33  (call top.setindex! %₇ %₂₈ %₃₂)
+14  (gotoifnot %₁₃ label₆₂)
+15  (fueltoken)
+16  slot₂/
+17  (= slot₄/y (call core.getfield %₁₆ 1))
+18  (call core.getfield %₁₆ 2)
+19  (= slot₅/ (call top.iterate %₁))
+20  slot₅/
+21  (call core.=== %₂₀ core.nothing)
+22  (call top.not_int %₂₁)
+23  (gotoifnot %₂₂ label₅₀)
+24  (fueltoken)
+25  slot₄/y
+26  (= slot₇/y %₂₅)
+27  slot₅/
+28  (= slot₈/x (call core.getfield %₂₇ 1))
+29  (call core.getfield %₂₇ 2)
+30  (call core.tuple slot₈/x slot₇/y)
+31  (gotoifnot %₅ label₃₄)
+32  (call top.push! %₇ %₃₀)
+33  (goto label₃₆)
 34  slot₁/
-35  (= slot₁/ (call top.add_int %₃₄ 1))
-36  (= slot₄/ (call top.iterate %₁ %₂₇))
-37  slot₄/
-38  (call core.=== %₃₇ core.nothing)
-39  (call top.not_int %₃₈)
-40  (gotoifnot %₃₉ label₄₂)
-41  (goto label₂₃)
-42  (= slot₂/ (call top.iterate %₂ %₁₇))
-43  slot₂/
-44  (call core.=== %₄₃ core.nothing)
+35  (call top.setindex! %₇ %₃₀ %₃₄)
+36  slot₁/
+37  (= slot₁/ (call top.add_int %₃₆ 1))
+38  (= slot₆/left (call top.measure %₁ %₂₉))
+39  (= slot₅/ (call top.iterate %₁ %₂₉))
+40  slot₅/
+41  (call core.=== %₄₀ core.nothing)
+42  (call top.not_int %₄₁)
+43  (gotoifnot %₄₂ label₅₀)
+44  (call core.=== slot₆/left core.nothing)
 45  (call top.not_int %₄₄)
-46  (gotoifnot %₄₅ label₄₈)
-47  (goto label₁₅)
-48  (return %₇)
+46  (gotoifnot %₄₅ label₂₅)
+47  slot₆/left
+48  (refuel %₂₄ %₄₇)
+49  (gotoifnot %₂₄ label₂₅)
+50  (= slot₃/left (call top.measure %₂ %₁₈))
+51  (= slot₂/ (call top.iterate %₂ %₁₈))
+52  slot₂/
+53  (call core.=== %₅₂ core.nothing)
+54  (call top.not_int %₅₃)
+55  (gotoifnot %₅₄ label₆₂)
+56  (call core.=== slot₃/left core.nothing)
+57  (call top.not_int %₅₆)
+58  (gotoifnot %₅₇ label₁₆)
+59  slot₃/left
+60  (refuel %₁₅ %₅₉)
+61  (gotoifnot %₁₅ label₁₆)
+62  (return %₇)

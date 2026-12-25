@@ -4,6 +4,14 @@ Julia v1.15 Release Notes
 New language features
 ---------------------
 
+* `for` loops over iterators that always end, such as ranges and tuples, are known to end: inference
+  shows `:terminates` for them, so that a call with such a loop is removed if its result is not used.
+  (It is not evaluated at compile time, since it can take any time.) An iterator takes part with a
+  method for the new function `Base.measure`, which says how much is left. It does not have to be
+  trusted: a loop of which the measure does not go down throws a `Core.FuelError`, and the compiler
+  deletes this check where it sees that it never fails. `Base.@decreasing` does the same for `while`
+  loops.
+
 Language changes
 ----------------
 

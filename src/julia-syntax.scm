@@ -2056,6 +2056,8 @@
              (let* ((coll  (make-ssavalue))
                     (next  (gensy))
                     (state (make-ssavalue))
+                    (token (make-ssavalue))
+                    (left  (gensy))
                     (outer (outer? (car lhss)))
                     (lhs   (if outer (cadar lhss) (car lhss)))
                     (body
@@ -2072,6 +2074,9 @@
                            (soft-let (block ,@(map (lambda (v) `(= ,v ,v)) copied-vars))
                              ,body))
                          `(scope-block ,body))))
+               ;; Before each step the loop asks for the `measure` of the state, and refuels a
+               ;; token with it if there is a next element. The token has to be made in front of
+               ;; this loop, but inside of the outer ones.
                `(block (= ,coll ,(car itrs))
                        (local ,next)
                        (= ,next (call (top iterate) ,coll))
@@ -2079,10 +2084,15 @@
                        ;;,@(if outer `((local ,lhs)) '())
                        ,@(if outer `((require-existing-local ,lhs)) '())
                        (if (call (top not_int) (call (core ===) ,next (null)))
-                           (_do_while
-                            (block ,body
-                                   (= ,next (call (top iterate) ,coll ,state)))
-                            (call (top not_int) (call (core ===) ,next (null))))))))))))
+                           (block
+                            (local ,left)
+                            (= ,token (fueltoken))
+                            (_do_while
+                             (block ,body
+                                    (= ,left (call (top measure) ,coll ,state))
+                                    (= ,next (call (top iterate) ,coll ,state)))
+                             (call (top not_int) (call (core ===) ,next (null)))
+                             ,token ,left))))))))))
 
 ;; wrap `expr` in a function appropriate for consuming values from given ranges
 (define (func-for-generator-ranges expr range-exprs flat outervars)
