@@ -340,6 +340,12 @@ end
 end |> !Compiler.is_terminates
 # also one from a statement to itself
 @test Base.infer_effects(() -> (@label again; @goto again)) |> !Compiler.is_terminates
+# what terminates only by the progress of a loop can be removed, but the compiler does not run it
+let effects = Compiler.Effects(Compiler.EFFECTS_TOTAL; noloop=false)
+    @test Compiler.is_terminates(effects) && Compiler.is_removable_if_unused(effects) && !Compiler.is_foldable(effects)
+    @test Compiler.decode_effects(Compiler.encode_effects(effects)) === effects
+    @test startswith(string(effects), "(+c,+e,+re,+n,?t,")
+end
 
 # interprocedural-recursion should taint `terminates` **appropriately**
 function sumrecur(a, x)

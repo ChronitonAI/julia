@@ -21,6 +21,7 @@ The output represents the state of different effect properties in the following 
 5. `terminates` (`t`):
     - `+t` (green): `true`
     - `-t` (red): `false`
+    - `?t` (yellow): `true`, but `noloop` is `false`
 6. `notaskstate` (`s`):
     - `+s` (green): `true`
     - `-s` (red): `false`
@@ -82,6 +83,10 @@ following meanings:
   are not modeled by this effect and thus a method that may result in `StackOverflowError`
   does not necessarily need to taint `:nothrow` (although it should usually taint `:terminates` too).
 - `terminates::Bool`: this method is guaranteed to terminate.
+- `noloop::Bool`: that this method terminates does not rest on a loop that makes its state smaller in
+  each round (see `ssair/looptokens.jl`). Such a loop ends, but after any number of rounds, so a
+  call may be removed if it is not used, but the compiler does not evaluate it. If somebody asserts
+  that the loop terminates, this is not tainted.
 - `notaskstate::Bool`: this method does not access any state bound to the current
   task and may thus be moved to a different task without changing observable
   behavior. Note that this currently implies `noyield` as well, since
@@ -142,6 +147,7 @@ struct Effects
     noub::UInt8
     nonoverlayed::UInt8
     nortcall::Bool
+    noloop::Bool
     function Effects(
         consistent::UInt8,
         effect_free::UInt8,
@@ -152,7 +158,8 @@ struct Effects
         inaccessiblememonly::UInt8,
         noub::UInt8,
         nonoverlayed::UInt8,
-        nortcall::Bool)
+        nortcall::Bool,
+        noloop::Bool)
         return new(
             consistent,
             effect_free,
@@ -163,7 +170,8 @@ struct Effects
             inaccessiblememonly,
             noub,
             nonoverlayed,
-            nortcall)
+            nortcall,
+            noloop)
     end
 end
 
@@ -196,10 +204,10 @@ const CONSISTENT_OVERLAY = 0x01 << 1
 # :reset_safe bits
 const RESET_SAFE_IF_INACCESSIBLEMEMONLY = 0x01 << 1
 
-const EFFECTS_TOTAL   = Effects(ALWAYS_TRUE,  ALWAYS_TRUE,  ALWAYS_TRUE, true,  true,  true,  ALWAYS_TRUE,  ALWAYS_TRUE,  ALWAYS_TRUE, true)
-const EFFECTS_THROWS  = Effects(ALWAYS_TRUE,  ALWAYS_TRUE,  ALWAYS_TRUE, false, true,  true,  ALWAYS_TRUE,  ALWAYS_TRUE,  ALWAYS_TRUE, true)
-const EFFECTS_UNKNOWN = Effects(ALWAYS_FALSE, ALWAYS_FALSE, ALWAYS_FALSE, false, false, false, ALWAYS_FALSE, ALWAYS_FALSE, ALWAYS_TRUE, false) # unknown mostly, but it's not overlayed at least (e.g. it's not a call)
-const EFFECTS_MINIMAL = Effects(ALWAYS_FALSE, ALWAYS_FALSE, ALWAYS_FALSE, false, false, false, ALWAYS_FALSE, ALWAYS_FALSE, ALWAYS_FALSE, false)
+const EFFECTS_TOTAL   = Effects(ALWAYS_TRUE,  ALWAYS_TRUE,  ALWAYS_TRUE, true,  true,  true,  ALWAYS_TRUE,  ALWAYS_TRUE,  ALWAYS_TRUE, true, true)
+const EFFECTS_THROWS  = Effects(ALWAYS_TRUE,  ALWAYS_TRUE,  ALWAYS_TRUE, false, true,  true,  ALWAYS_TRUE,  ALWAYS_TRUE,  ALWAYS_TRUE, true, true)
+const EFFECTS_UNKNOWN = Effects(ALWAYS_FALSE, ALWAYS_FALSE, ALWAYS_FALSE, false, false, false, ALWAYS_FALSE, ALWAYS_FALSE, ALWAYS_TRUE, false, false) # unknown mostly, but it's not overlayed at least (e.g. it's not a call)
+const EFFECTS_MINIMAL = Effects(ALWAYS_FALSE, ALWAYS_FALSE, ALWAYS_FALSE, false, false, false, ALWAYS_FALSE, ALWAYS_FALSE, ALWAYS_FALSE, false, false)
 
 function Effects(effects::Effects=EFFECTS_MINIMAL;
     consistent::UInt8 = effects.consistent,
@@ -211,7 +219,8 @@ function Effects(effects::Effects=EFFECTS_MINIMAL;
     inaccessiblememonly::UInt8 = effects.inaccessiblememonly,
     noub::UInt8 = effects.noub,
     nonoverlayed::UInt8 = effects.nonoverlayed,
-    nortcall::Bool = effects.nortcall)
+    nortcall::Bool = effects.nortcall,
+    noloop::Bool = effects.noloop)
     return Effects(
         consistent,
         effect_free,
@@ -222,7 +231,8 @@ function Effects(effects::Effects=EFFECTS_MINIMAL;
         inaccessiblememonly,
         noub,
         nonoverlayed,
-        nortcall)
+        nortcall,
+        noloop)
 end
 
 function is_better_effects(new::Effects, old::Effects)
@@ -296,6 +306,11 @@ function is_better_effects(new::Effects, old::Effects)
     elseif new.nortcall != old.nortcall
         return false
     end
+    if new.noloop
+        any_improved |= !old.noloop
+    elseif new.noloop != old.noloop
+        return false
+    end
     return any_improved
 end
 
@@ -310,7 +325,8 @@ function merge_effects(old::Effects, new::Effects)
         merge_effectbits(old.inaccessiblememonly, new.inaccessiblememonly),
         merge_effectbits(old.noub, new.noub),
         merge_effectbits(old.nonoverlayed, new.nonoverlayed),
-        merge_effectbits(old.nortcall, new.nortcall))
+        merge_effectbits(old.nortcall, new.nortcall),
+        merge_effectbits(old.noloop, new.noloop))
 end
 
 function merge_effectbits(old::UInt8, new::UInt8)
@@ -332,6 +348,7 @@ is_noub(effects::Effects)                = effects.noub === ALWAYS_TRUE
 is_noub_if_noinbounds(effects::Effects)  = effects.noub === NOUB_IF_NOINBOUNDS
 is_nonoverlayed(effects::Effects)        = effects.nonoverlayed === ALWAYS_TRUE
 is_nortcall(effects::Effects)            = effects.nortcall
+is_noloop(effects::Effects)              = effects.noloop
 
 # implies `is_notaskstate` & `is_inaccessiblememonly`, but not explicitly checked here
 is_foldable(effects::Effects, check_rtcall::Bool=false) =
@@ -339,6 +356,7 @@ is_foldable(effects::Effects, check_rtcall::Bool=false) =
     (is_noub(effects) || is_noub_if_noinbounds(effects)) &&
     is_effect_free(effects) &&
     is_terminates(effects) &&
+    is_noloop(effects) &&
     (!check_rtcall || is_nortcall(effects))
 
 is_foldable_nothrow(effects::Effects, check_rtcall::Bool=false) =
@@ -377,7 +395,8 @@ function encode_effects(e::Effects)
            ((e.noub                % UInt32) << 10) |
            ((e.nonoverlayed        % UInt32) << 12) |
            ((e.nortcall            % UInt32) << 14) |
-           ((e.reset_safe          % UInt32) << 15)
+           ((e.reset_safe          % UInt32) << 15) |
+           ((e.noloop              % UInt32) << 17)
 end
 
 function decode_effects(e::UInt32)
@@ -391,7 +410,8 @@ function decode_effects(e::UInt32)
         UInt8((e >> 8) & 0x03),
         UInt8((e >> 10) & 0x03),
         UInt8((e >> 12) & 0x03),
-        Bool((e >> 14) & 0x01))
+        Bool((e >> 14) & 0x01),
+        Bool((e >> 17) & 0x01))
 end
 
 decode_statement_effects_override(ssaflag::UInt32) =

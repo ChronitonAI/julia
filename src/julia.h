@@ -598,6 +598,9 @@ struct JL_GC_TRACKED_TYPE _jl_code_instance_t {
     //     uint8_t inaccessiblememonly : 2;
     //     uint8_t noub                : 2;
     //     uint8_t nonoverlayed        : 2;
+    //     uint8_t nortcall            : 1;
+    //     uint8_t reset_safe          : 2;
+    //     uint8_t noloop              : 1;
 
     // compilation state cache
     // these time fields have units of seconds (60 ns minimum resolution and 18 hour maximum saturates to Infinity) and are stored in Float16 format

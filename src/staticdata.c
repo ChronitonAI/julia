@@ -709,6 +709,7 @@ static int effects_foldable(uint32_t effects)
            (noub == 0 || noub == 2) && // is_noub(effects) || is_noub_if_noinbounds(effects)
            (((effects >> 3) & 0x03) == 0) && // is_effect_free(effects)
            ((effects >> 6) & 0x01) && // is_terminates(effects)
+           ((effects >> 17) & 0x01) && // is_noloop(effects)
            ((effects >> 14) & 0x01); // is_nortcall(effects)
 }
 

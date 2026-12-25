@@ -4091,6 +4091,7 @@ function override_effects(effects::Effects, override::EffectsOverride)
         effect_free = override.effect_free ? ALWAYS_TRUE : effects.effect_free,
         nothrow = override.nothrow ? true : effects.nothrow,
         terminates = override.terminates_globally ? true : effects.terminates,
+        noloop = override.terminates_globally ? true : effects.noloop,
         notaskstate = override.notaskstate ? true : effects.notaskstate,
         inaccessiblememonly = override.inaccessiblememonly ? ALWAYS_TRUE : effects.inaccessiblememonly,
         noub = override.noub ? ALWAYS_TRUE :

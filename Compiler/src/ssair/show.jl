@@ -1125,9 +1125,15 @@ function show_ir(io::IO, compact::IncrementalCompact, config::IRShowConfig=defau
     finish_show_ir(io, uncompacted_cfg, config)
 end
 
+# This method terminates, but only since a loop makes progress, so it is not evaluated by the compiler
+terminates_by_loop(effects::Effects, name::Symbol) =
+    name === :terminates && effects.terminates && !effects.noloop
+
 function effectbits_letter(effects::Effects, name::Symbol, suffix::Union{Char, String})
     ft = fieldtype(Effects, name)
-    if ft === UInt8
+    if terminates_by_loop(effects, name)
+        prefix = '?'
+    elseif ft === UInt8
         prefix = getfield(effects, name) === ALWAYS_TRUE ? '+' :
                  getfield(effects, name) === ALWAYS_FALSE ? '!' : '?'
     elseif ft === Bool
@@ -1140,7 +1146,9 @@ end
 
 function effectbits_color(effects::Effects, name::Symbol)
     ft = fieldtype(Effects, name)
-    if ft === UInt8
+    if terminates_by_loop(effects, name)
+        color = :yellow
+    elseif ft === UInt8
         color = getfield(effects, name) === ALWAYS_TRUE ? :green :
                 getfield(effects, name) === ALWAYS_FALSE ? :red : :yellow
     elseif ft === Bool

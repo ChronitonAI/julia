@@ -545,7 +545,7 @@ end
 function cycle_call_effects(callee::InferenceState, caller::InferenceState, pc::Int)
     effects = effects_for_cycle(callee, callee.linfo.def::Method)
     if is_effect_overridden(frame_instance(caller), :terminates_globally)
-        effects = Effects(effects; terminates=true)
+        effects = Effects(effects; terminates=true, noloop=true)
     end
     effects = adjust_noub_for_inbounds(effects, caller, pc)
     return override_effects(effects, decode_statement_effects_override(caller.src.ssaflags[pc]))
@@ -741,7 +741,7 @@ function adjust_effects(ipo_effects::Effects, def::Method)
         ipo_effects = Effects(ipo_effects; nothrow=true)
     end
     if is_effect_overridden(override, :terminates_globally)
-        ipo_effects = Effects(ipo_effects; terminates=true)
+        ipo_effects = Effects(ipo_effects; terminates=true, noloop=true)
     end
     if is_effect_overridden(override, :notaskstate)
         ipo_effects = Effects(ipo_effects; notaskstate=true)
@@ -1442,10 +1442,10 @@ function MethodCallResult(::AbstractInterpreter, sv::AbsIntState, method::Method
     # may have been tainted due to recursion at this point even if it's overridden
     if is_effect_overridden(sv, :terminates_globally)
         # this frame is known to terminate
-        effects = Effects(effects, terminates=true)
+        effects = Effects(effects, terminates=true, noloop=true)
     elseif is_effect_overridden(method, :terminates_globally)
         # this edge is known to terminate
-        effects = Effects(effects; terminates=true)
+        effects = Effects(effects; terminates=true, noloop=true)
     elseif edgecycle
         # Some sort of recursion was detected.
         if (edge !== nothing || call_result isa LocalInferenceResult) && !edgelimited && !edgerecursed
